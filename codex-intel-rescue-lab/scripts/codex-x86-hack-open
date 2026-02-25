@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Unsupported local launcher for the Intel Codex Desktop hack experiment.
+
+APP_PATH="${CODEX_X86_HACK_APP:-$HOME/Applications/Codex-x86-hack.app}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REBUILD_SCRIPT="${CODEX_X86_HACK_REBUILD:-$SCRIPT_DIR/codex-x86-hack-rebuild}"
+ACTIVATE_DELAY="${CODEX_X86_HACK_ACTIVATE_DELAY:-3}"
+
+if [[ ! -d "$APP_PATH" ]]; then
+  echo "Hacked app not found at $APP_PATH; rebuilding..." >&2
+  "$REBUILD_SCRIPT"
+fi
+
+if [[ $# -eq 0 ]]; then
+  open -a "$APP_PATH"
+else
+  open -a "$APP_PATH" "$@"
+fi
+
+(
+  sleep "$ACTIVATE_DELAY"
+  osascript -e 'tell application "Codex" to activate' >/dev/null 2>&1 || true
+) >/dev/null 2>&1 &

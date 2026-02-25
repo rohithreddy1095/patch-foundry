@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Unsupported local rebuilder for the Intel Codex Desktop hack experiment.
+
+usage() {
+  cat <<'USAGE'
+Usage: codex-x86-hack-rebuild [--source APP] [--target APP] [--open] [--no-backup] [--keep-workdir]
+
+Builds an Intel-compatible hacked Codex Desktop app from a fresh Codex.app using cached x86_64 overlays.
+
+Defaults:
+  --source  /Applications/Codex.app
+  --target  ~/Applications/Codex-x86-hack.app
+USAGE
+}
+
+SOURCE_APP="/Applications/Codex.app"
+TARGET_APP="$HOME/Applications/Codex-x86-hack.app"
+CACHE_ROOT="${CODEX_X86_HACK_CACHE:-$HOME/.codex-x86-hack-cache}"
+OPEN_AFTER=0
+BACKUP_TARGET=1
+KEEP_WORKDIR=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --source)
+      SOURCE_APP="$2"
+      shift 2
+      ;;
+    --target)
+      TARGET_APP="$2"
+      shift 2
+      ;;
+    --open)
+      OPEN_AFTER=1
+      shift
+      ;;
+    --no-backup)
+      BACKUP_TARGET=0
+      shift
+      ;;
+    --keep-workdir)
+      KEEP_WORKDIR=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+require_path() {
+  local path="$1"
+  if [[ ! -e "$path" ]]; then
+    echo "Missing required path: $path" >&2
+    exit 1
+  fi
+}
+
+require_cmd() {
+  local cmd="$1"
+  command -v "$cmd" >/dev/null 2>&1 || {
+    echo "Missing required command: $cmd" >&2
+    exit 1
+  }
+}
+
+copy_overlay() {
+  local src="$1"
+  local dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [[ -d "$src" ]]; then
+    /usr/bin/ditto "$src" "$dst"
+  else
+    cp "$src" "$dst"
+  fi
+}
+
+find_cli_vendor_dir() {
+  local npm_root candidate
+  if ! command -v npm >/dev/null 2>&1; then
+    return 1
+  fi
+  npm_root="$(npm root -g 2>/dev/null || true)"
+  if [[ -z "$npm_root" ]]; then
+    return 1
+  fi
+  candidate="$npm_root/@openai/codex/node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin"
+  if [[ -x "$candidate/codex/codex" && -x "$candidate/path/rg" ]]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  return 1
+}
+
+require_cmd node
+require_cmd codesign
+require_cmd file
+require_path "$SOURCE_APP"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/MacOS/Codex"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Electron Framework.framework"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Mantle.framework"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/ReactiveObjC.framework"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Squirrel.framework"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Codex Helper.app"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Codex Helper (GPU).app"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Codex Helper (Renderer).app"
+require_path "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/Codex Helper (Plugin).app"
+require_path "$CACHE_ROOT/native-overlays/sparkle.node"
+require_path "$CACHE_ROOT/native-overlays/better_sqlite3.node"
+require_path "$CACHE_ROOT/native-overlays/pty.node"
+require_path "$CACHE_ROOT/native-overlays/spawn-helper"
+require_path "$CACHE_ROOT/tools/node_modules/@electron/asar/bin/asar.js"
+
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/codex-x86-rebuild.XXXXXX")"
+cleanup() {
+  if [[ "$KEEP_WORKDIR" == "1" ]]; then
+    echo "Keeping workdir: $WORKDIR" >&2
+    return
+  fi
+  rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
+
+STAGE_APP="$WORKDIR/Codex-x86-hack.app"
+ASAR_EXTRACT_DIR="$WORKDIR/app-asar-extract"
+PATCHED_ASAR="$WORKDIR/app.patched.asar"
+ASAR_TOOL="$CACHE_ROOT/tools/node_modules/@electron/asar/bin/asar.js"
+
+/usr/bin/ditto "$SOURCE_APP" "$STAGE_APP"
+
+copy_overlay "$CACHE_ROOT/runtime-overlay/Contents/MacOS/Codex" "$STAGE_APP/Contents/MacOS/Codex"
+for framework in "Electron Framework.framework" "Mantle.framework" "ReactiveObjC.framework" "Squirrel.framework"; do
+  copy_overlay "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/$framework" "$STAGE_APP/Contents/Frameworks/$framework"
+done
+for helper in "Codex Helper.app" "Codex Helper (GPU).app" "Codex Helper (Renderer).app" "Codex Helper (Plugin).app"; do
+  copy_overlay "$CACHE_ROOT/runtime-overlay/Contents/Frameworks/$helper" "$STAGE_APP/Contents/Frameworks/$helper"
+done
+
+VENDOR_DIR=""
+if VENDOR_DIR="$(find_cli_vendor_dir)"; then
+  cp "$VENDOR_DIR/codex/codex" "$STAGE_APP/Contents/Resources/codex"
+  cp "$VENDOR_DIR/path/rg" "$STAGE_APP/Contents/Resources/rg"
+  echo "Using x64 codex/rg from CLI vendor: $VENDOR_DIR"
+else
+  cp "$CACHE_ROOT/bin/codex" "$STAGE_APP/Contents/Resources/codex"
+  cp "$CACHE_ROOT/bin/rg" "$STAGE_APP/Contents/Resources/rg"
+  echo "Using cached x64 codex/rg binaries"
+fi
+chmod +x "$STAGE_APP/Contents/Resources/codex" "$STAGE_APP/Contents/Resources/rg"
+
+node "$ASAR_TOOL" extract "$STAGE_APP/Contents/Resources/app.asar" "$ASAR_EXTRACT_DIR"
+MAIN_BUNDLE="$(find "$ASAR_EXTRACT_DIR/.vite/build" -maxdepth 1 -type f -name 'main-*.js' | head -1)"
+if [[ -z "$MAIN_BUNDLE" ]]; then
+  echo "Could not find main-*.js bundle in extracted app.asar" >&2
+  exit 1
+fi
+
+node - "$MAIN_BUNDLE" <<'NODE'
+const fs = require('fs');
+const path = process.argv[2];
+let text = fs.readFileSync(path, 'utf8');
+let patches = 0;
+function replaceExact(name, from, to) {
+  if (!text.includes(from)) {
+    throw new Error(`Patch pattern not found: ${name}`);
+  }
+  text = text.replace(from, to);
+  patches += 1;
+}
+replaceExact(
+  'before-quit early mt guard',
+  'if(Zl){mt.markAppQuitting();return}',
+  'if(Zl){try{mt.markAppQuitting()}catch(F){try{require("fs").appendFileSync("/tmp/codex-hack-main.log",new Date().toISOString()+" before-quit-early "+String(F&&F.stack||F)+"\\n")}catch{}}return}'
+);
+replaceExact(
+  'before-quit late mt guard',
+  'Zl=!0,mt.markAppQuitting()',
+  'Zl=!0;try{mt.markAppQuitting()}catch(F){try{require("fs").appendFileSync("/tmp/codex-hack-main.log",new Date().toISOString()+" before-quit-late "+String(F&&F.stack||F)+"\\n")}catch{}}'
+);
+replaceExact(
+  'local primary window show=true',
+  'const r=n.kind==="local"?"Codex":n.display_name,i=n.id!==ft;return await mt.createWindow({title:r,hostId:n.id,show:i})',
+  'const r=n.kind==="local"?"Codex":n.display_name,i=!0;return await mt.createWindow({title:r,hostId:n.id,show:i})'
+);
+replaceExact(
+  'startup app.activate after primary window',
+  'await ab.initialize(),await Ide(Zi),await nd.refresh({triggerProviderRefresh:!0}),await eu(ft),await gN.flushPendingDeepLinks()',
+  'await ab.initialize(),await Ide(Zi),await nd.refresh({triggerProviderRefresh:!0}),await eu(ft),R.app.activate(),await gN.flushPendingDeepLinks()'
+);
+fs.writeFileSync(path, text);
+console.log(`Patched ${patches} patterns in ${path}`);
+NODE
+
+node "$ASAR_TOOL" pack "$ASAR_EXTRACT_DIR" "$PATCHED_ASAR" --unpack-dir '{native,node_modules/better-sqlite3,node_modules/node-pty}'
+cp "$PATCHED_ASAR" "$STAGE_APP/Contents/Resources/app.asar"
+rm -rf "$STAGE_APP/Contents/Resources/app.asar.unpacked"
+cp -R "$PATCHED_ASAR.unpacked" "$STAGE_APP/Contents/Resources/app.asar.unpacked"
+
+cp "$CACHE_ROOT/native-overlays/sparkle.node" "$STAGE_APP/Contents/Resources/native/sparkle.node"
+cp "$CACHE_ROOT/native-overlays/sparkle.node" "$STAGE_APP/Contents/Resources/app.asar.unpacked/native/sparkle.node"
+cp "$CACHE_ROOT/native-overlays/better_sqlite3.node" "$STAGE_APP/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node"
+cp "$CACHE_ROOT/native-overlays/pty.node" "$STAGE_APP/Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node"
+cp "$CACHE_ROOT/native-overlays/spawn-helper" "$STAGE_APP/Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper"
+chmod +x "$STAGE_APP/Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper"
+
+codesign --force --deep --sign - "$STAGE_APP"
+
+mkdir -p "$(dirname "$TARGET_APP")"
+if [[ -e "$TARGET_APP" && "$BACKUP_TARGET" == "1" ]]; then
+  mv "$TARGET_APP" "$TARGET_APP.bak.$(date +%Y%m%d-%H%M%S)"
+fi
+/usr/bin/ditto "$STAGE_APP" "$TARGET_APP"
+
+printf 'Built: %s\n' "$TARGET_APP"
+file \
+  "$TARGET_APP/Contents/MacOS/Codex" \
+  "$TARGET_APP/Contents/Resources/native/sparkle.node" \
+  "$TARGET_APP/Contents/Resources/app.asar.unpacked/node_modules/better-sqlite3/build/Release/better_sqlite3.node" \
+  "$TARGET_APP/Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node" \
+  "$TARGET_APP/Contents/Resources/app.asar.unpacked/node_modules/node-pty/build/Release/spawn-helper"
+
+if [[ "$OPEN_AFTER" == "1" ]]; then
+  open -a "$TARGET_APP"
+fi

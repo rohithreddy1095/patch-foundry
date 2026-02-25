@@ -1,0 +1,23 @@
+# macOS
+.DS_Store
+
+# Generated/cached local hack artifacts
+*.app/
+*.app
+*.dmg
+*.pkg
+*.ips
+*.crash
+*.log
+*.bak.*
+
+# Local cache used by scripts
+.codex-x86-hack-cache/
+
+# NPM/native build outputs for sparkle stub
+sparkle-noop-addon/node_modules/
+sparkle-noop-addon/build/
+
+# Temporary files
+tmp/
+.work/

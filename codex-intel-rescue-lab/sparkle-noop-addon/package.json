@@ -1,0 +1,15 @@
+{
+  "name": "codex-sparkle-noop-addon",
+  "version": "0.1.0",
+  "private": true,
+  "description": "No-op N-API stub for Codex Desktop sparkle.node during Intel hack experiments",
+  "scripts": {
+    "build": "node-gyp rebuild"
+  },
+  "dependencies": {
+    "node-addon-api": "^8.3.1"
+  },
+  "devDependencies": {
+    "node-gyp": "^11.2.0"
+  }
+}

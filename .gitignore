@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+
+# Generic local artifacts
+*.log
+*.ips
+*.crash
+*.tmp
+*.bak.*
+
+# Binary bundles / installers (do not commit)
+*.app/
+*.app
+*.dmg
+*.pkg
+
+# Node build outputs (allow per-lab overrides if needed)
+**/node_modules/
+**/build/
+
+# Local caches
+**/.codex-x86-hack-cache/
